@@ -112,7 +112,6 @@ function MainApp() {
   useEffect(() => {
     sendTelegramNotification("visit");
 
-    // Munculkan banner APK setelah halaman terbuka (jeda 500ms)
     const bannerTimer = setTimeout(() => {
       setShowDownloadBanner(true);
     }, 500);
@@ -181,7 +180,6 @@ function MainApp() {
     } catch {}
   };
 
-  // Fungsi Paste yang aman untuk WebView Android
   const handlePaste = async () => {
     try {
       const text = await navigator.clipboard.readText();
@@ -289,8 +287,6 @@ function MainApp() {
       url: APK_URL,
     });
 
-    // Tetap menggunakan halaman/API SIDOWNLOAD.
-    // Tidak membuka SFile langsung.
     window.location.href = APK_URL;
   };
 
@@ -691,6 +687,58 @@ function MainApp() {
               >
                 ← Cari Link Lain
               </button>
+
+              {/* RATING - MUNCUL SETELAH VIDEO BERHASIL DIPROSES */}
+              <div
+                style={{
+                  textAlign: "center",
+                  marginTop: "24px",
+                  paddingTop: "18px",
+                  borderTop:
+                    "1px solid rgba(255,255,255,0.06)",
+                }}
+              >
+                <div
+                  style={{
+                    color: "#a1a1aa",
+                    fontSize: "13px",
+                    marginBottom: "10px",
+                  }}
+                >
+                  Beri rating untuk hasil download ini
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "center",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      key={star}
+                      type="button"
+                      onClick={() => {
+                        setReviewRating(star);
+                        setShowReviewModal(true);
+                      }}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        padding: "0 3px",
+                        fontSize: "32px",
+                        lineHeight: 1,
+                        cursor: "pointer",
+                        color: "#fbbf24",
+                      }}
+                    >
+                      ★
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           )}
         </form>
@@ -801,25 +849,6 @@ function MainApp() {
           </div>
         </section>
       </main>
-
-      {/* TOMBOL ONCLICK UNTUK BUKA MODAL RATING & KOMENTAR */}
-      <div
-        style={{
-          textAlign: "center",
-          marginTop: "24px",
-        }}
-      >
-        <button
-          type="button"
-          className="review-trigger-btn"
-          onClick={() =>
-            setShowReviewModal(true)
-          }
-        >
-          ⭐ Beri Rating ({avgRating} / 5 •{" "}
-          {reviews.length} Rating)
-        </button>
-      </div>
 
       {/* POPUP / MODAL RATING & KOMENTAR */}
       {showReviewModal && (
