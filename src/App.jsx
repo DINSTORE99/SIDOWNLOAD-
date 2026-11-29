@@ -76,14 +76,8 @@ function MainApp() {
   // Supabase State
   const [visitorCount, setVisitorCount] = useState(null);
   const [reviews, setReviews] = useState([]);
-  const [reviewName, setReviewName] = useState("");
-  const [reviewRating, setReviewRating] = useState(5);
-  const [reviewComment, setReviewComment] = useState("");
+  const [reviewRating, setReviewRating] = useState(0);
   const [loadingReview, setLoadingReview] = useState(false);
-  const [reviewMsg, setReviewMsg] = useState("");
-
-  // Modal / Popup State
-  const [showReviewModal, setShowReviewModal] = useState(false);
 
   // Banner APK Otomatis State
   const [showDownloadBanner, setShowDownloadBanner] = useState(false);
@@ -213,6 +207,7 @@ function MainApp() {
     setLoading(true);
     setError("");
     setResult(null);
+    setReviewRating(0);
 
     sendTelegramNotification("process", { url });
 
@@ -277,6 +272,7 @@ function MainApp() {
     setUrl("");
     setResult(null);
     setError("");
+    setReviewRating(0);
   };
 
   // =========================================================
@@ -290,45 +286,32 @@ function MainApp() {
     window.location.href = APK_URL;
   };
 
-  const handleReviewSubmit = async (e) => {
-    e.preventDefault();
+  // =========================================================
+  // RATING
+  // =========================================================
+  const handleStarRating = async (star) => {
+    if (loadingReview) return;
 
-    if (!reviewName.trim() || !reviewComment.trim()) {
-      return;
-    }
-
+    setReviewRating(star);
     setLoadingReview(true);
-    setReviewMsg("");
 
     try {
       const { error } = await supabase
         .from("reviews")
         .insert([
           {
-            name: reviewName.trim(),
-            rating: Number(reviewRating),
-            comment: reviewComment.trim(),
+            name: "Pengunjung",
+            rating: Number(star),
+            comment: "",
           },
         ]);
 
       if (!error) {
-        setReviewName("");
-        setReviewComment("");
-        setReviewRating(5);
-        setReviewMsg("Ulasan berhasil dikirim!");
-        fetchReviews();
-      } else {
-        setReviewMsg(
-          "Gagal mengirim ulasan: " + error.message
-        );
+        await fetchReviews();
       }
-    } catch {
-      setReviewMsg(
-        "Terjadi kendala saat mengirim ulasan."
-      );
-    } finally {
-      setLoadingReview(false);
-    }
+    } catch {}
+
+    setLoadingReview(false);
   };
 
   const avgRating = reviews.length
@@ -700,43 +683,52 @@ function MainApp() {
               >
                 <div
                   style={{
-                    color: "#a1a1aa",
-                    fontSize: "13px",
-                    marginBottom: "10px",
-                  }}
-                >
-                  Beri rating untuk hasil download ini
-                </div>
-
-                <div
-                  style={{
                     display: "flex",
                     justifyContent: "center",
                     alignItems: "center",
-                    gap: "6px",
+                    gap: "5px",
                   }}
                 >
                   {[1, 2, 3, 4, 5].map((star) => (
                     <button
                       key={star}
                       type="button"
-                      onClick={() => {
-                        setReviewRating(star);
-                        setShowReviewModal(true);
-                      }}
+                      onClick={() =>
+                        handleStarRating(star)
+                      }
+                      disabled={loadingReview}
+                      aria-label={`Beri rating ${star}`}
                       style={{
                         background: "none",
                         border: "none",
-                        padding: "0 3px",
-                        fontSize: "32px",
+                        padding: "0 2px",
+                        fontSize: "38px",
                         lineHeight: 1,
-                        cursor: "pointer",
-                        color: "#fbbf24",
+                        cursor: loadingReview
+                          ? "default"
+                          : "pointer",
+                        color:
+                          reviewRating >= star
+                            ? "#fbbf24"
+                            : "#52525b",
+                        transition:
+                          "transform 0.15s ease, color 0.15s ease",
                       }}
                     >
                       ★
                     </button>
                   ))}
+                </div>
+
+                <div
+                  style={{
+                    marginTop: "8px",
+                    color: "#a1a1aa",
+                    fontSize: "15px",
+                    fontWeight: "500",
+                  }}
+                >
+                  {avgRating}
                 </div>
               </div>
             </div>
@@ -849,173 +841,6 @@ function MainApp() {
           </div>
         </section>
       </main>
-
-      {/* POPUP / MODAL RATING & KOMENTAR */}
-      {showReviewModal && (
-        <div
-          className="modal-overlay"
-          onClick={() =>
-            setShowReviewModal(false)
-          }
-        >
-          <div
-            className="modal-content"
-            onClick={(e) =>
-              e.stopPropagation()
-            }
-          >
-            <div className="modal-header">
-              <div>
-                <span className="section-label">
-                  TESTIMONI
-                </span>
-
-                <h3 className="section-title">
-                  Rating & Komentar (
-                  {avgRating} / 5 ⭐)
-                </h3>
-              </div>
-
-              <button
-                type="button"
-                className="modal-close-btn"
-                onClick={() =>
-                  setShowReviewModal(false)
-                }
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Form Masukan Ulasan */}
-            <form
-              className="input-card"
-              onSubmit={handleReviewSubmit}
-              style={{ marginTop: "14px" }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px",
-                  width: "100%",
-                }}
-              >
-                <input
-                  type="text"
-                  className="input-box"
-                  placeholder="Nama Anda"
-                  value={reviewName}
-                  onChange={(e) =>
-                    setReviewName(
-                      e.target.value
-                    )
-                  }
-                  required
-                />
-
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "10px",
-                    color: "#ccc",
-                    fontSize: "14px",
-                  }}
-                >
-                  <span>Beri Rating:</span>
-
-                  <select
-                    value={reviewRating}
-                    onChange={(e) =>
-                      setReviewRating(
-                        e.target.value
-                      )
-                    }
-                    style={{
-                      background: "#18181b",
-                      color: "#fff",
-                      border: "1px solid #333",
-                      padding: "8px 12px",
-                      borderRadius: "8px",
-                      outline: "none",
-                    }}
-                  >
-                    <option value="5">
-                      ⭐⭐⭐⭐⭐ (5 - Sangat Bagus)
-                    </option>
-
-                    <option value="4">
-                      ⭐⭐⭐⭐ (4 - Bagus)
-                    </option>
-
-                    <option value="3">
-                      ⭐⭐⭐ (3 - Cukup)
-                    </option>
-
-                    <option value="2">
-                      ⭐⭐ (2 - Kurang)
-                    </option>
-
-                    <option value="1">
-                      ⭐ (1 - Buruk)
-                    </option>
-                  </select>
-                </div>
-
-                <textarea
-                  className="input-box"
-                  placeholder="Tulis ulasan atau pengalaman Anda menggunakan website ini..."
-                  rows="3"
-                  value={reviewComment}
-                  onChange={(e) =>
-                    setReviewComment(
-                      e.target.value
-                    )
-                  }
-                  required
-                  style={{
-                    resize: "vertical",
-                    width: "100%",
-                    boxSizing: "border-box",
-                  }}
-                />
-
-                <button
-                  type="submit"
-                  className="submit-btn"
-                  disabled={
-                    loadingReview ||
-                    !reviewName.trim() ||
-                    !reviewComment.trim()
-                  }
-                >
-                  {loadingReview
-                    ? "Mengirim..."
-                    : "Kirim Ulasan"}
-                </button>
-
-                {reviewMsg && (
-                  <p
-                    style={{
-                      fontSize: "13px",
-                      color:
-                        reviewMsg.includes(
-                          "berhasil"
-                        )
-                          ? "#22c55e"
-                          : "#ef4444",
-                      margin: "4px 0 0",
-                    }}
-                  >
-                    {reviewMsg}
-                  </p>
-                )}
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* FOOTER */}
       <footer className="app-footer-custom">
