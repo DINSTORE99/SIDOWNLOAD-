@@ -76,8 +76,11 @@ function MainApp() {
   // Supabase State
   const [visitorCount, setVisitorCount] = useState(null);
   const [reviews, setReviews] = useState([]);
+
+  // Rating State
   const [reviewRating, setReviewRating] = useState(0);
-  const [loadingReview, setLoadingReview] = useState(false);
+  const [ratingLoading, setRatingLoading] = useState(false);
+  const [ratingMessage, setRatingMessage] = useState("");
 
   // Banner APK Otomatis State
   const [showDownloadBanner, setShowDownloadBanner] = useState(false);
@@ -112,7 +115,10 @@ function MainApp() {
 
     try {
       const saved = localStorage.getItem("sidownload_history");
-      if (saved) setHistory(JSON.parse(saved));
+
+      if (saved) {
+        setHistory(JSON.parse(saved));
+      }
     } catch {}
 
     const initVisitor = async () => {
@@ -207,7 +213,10 @@ function MainApp() {
     setLoading(true);
     setError("");
     setResult(null);
+
+    // Reset rating untuk proses baru
     setReviewRating(0);
+    setRatingMessage("");
 
     sendTelegramNotification("process", { url });
 
@@ -238,6 +247,7 @@ function MainApp() {
         );
       }
 
+      // Rating baru muncul karena result berhasil
       setResult(data);
 
       if (data.platform) {
@@ -273,6 +283,7 @@ function MainApp() {
     setResult(null);
     setError("");
     setReviewRating(0);
+    setRatingMessage("");
   };
 
   // =========================================================
@@ -287,37 +298,67 @@ function MainApp() {
   };
 
   // =========================================================
-  // RATING
+  // SIMPAN RATING LANGSUNG KE SUPABASE
   // =========================================================
-  const handleStarRating = async (star) => {
-    if (loadingReview) return;
+  const handleStarClick = async (star) => {
+    if (ratingLoading) {
+      return;
+    }
 
     setReviewRating(star);
-    setLoadingReview(true);
+    setRatingLoading(true);
+    setRatingMessage("");
 
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("reviews")
         .insert([
           {
-            name: "Pengunjung",
             rating: Number(star),
+            name: "",
             comment: "",
           },
-        ]);
+        ])
+        .select();
 
-      if (!error) {
+      if (error) {
+        console.error("RATING ERROR:", error);
+
+        setRatingMessage(
+          "Gagal menyimpan rating."
+        );
+
+        return;
+      }
+
+      if (data) {
+        setReviews((prev) => [
+          ...data,
+          ...prev,
+        ]);
+      } else {
         await fetchReviews();
       }
-    } catch {}
 
-    setLoadingReview(false);
+      setRatingMessage(
+        `Rating ${star}/5 berhasil disimpan`
+      );
+    } catch (error) {
+      console.error("RATING ERROR:", error);
+
+      setRatingMessage(
+        "Terjadi kendala saat menyimpan rating."
+      );
+    } finally {
+      setRatingLoading(false);
+    }
   };
 
   const avgRating = reviews.length
     ? (
         reviews.reduce(
-          (acc, curr) => acc + Number(curr.rating || 0),
+          (acc, curr) =>
+            acc + Number(curr.rating || 0),
           0
         ) / reviews.length
       ).toFixed(1)
@@ -552,6 +593,7 @@ function MainApp() {
                 strokeWidth="2.2"
               >
                 <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+
                 <rect
                   x="8"
                   y="2"
@@ -569,7 +611,9 @@ function MainApp() {
           <button
             type="submit"
             className="submit-btn"
-            disabled={loading || !url.trim()}
+            disabled={
+              loading || !url.trim()
+            }
           >
             {loading
               ? "Memproses..."
@@ -656,7 +700,10 @@ function MainApp() {
                         )
                       }
                     >
-                      <span>{item.text}</span>
+                      <span>
+                        {item.text}
+                      </span>
+
                       <span>↓</span>
                     </a>
                   )
@@ -683,52 +730,80 @@ function MainApp() {
               >
                 <div
                   style={{
-                    display: "flex",
-                    justifyContent: "center",
-                    alignItems: "center",
-                    gap: "5px",
+                    color: "#a1a1aa",
+                    fontSize: "13px",
+                    marginBottom: "10px",
                   }}
                 >
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                      key={star}
-                      type="button"
-                      onClick={() =>
-                        handleStarRating(star)
-                      }
-                      disabled={loadingReview}
-                      aria-label={`Beri rating ${star}`}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        padding: "0 2px",
-                        fontSize: "38px",
-                        lineHeight: 1,
-                        cursor: loadingReview
-                          ? "default"
-                          : "pointer",
-                        color:
-                          reviewRating >= star
-                            ? "#fbbf24"
-                            : "#52525b",
-                        transition:
-                          "transform 0.15s ease, color 0.15s ease",
-                      }}
-                    >
-                      ★
-                    </button>
-                  ))}
+                  Beri rating untuk hasil download ini
                 </div>
 
                 <div
                   style={{
-                    marginTop: "8px",
-                    color: "#a1a1aa",
-                    fontSize: "15px",
-                    fontWeight: "500",
+                    display: "flex",
+                    justifyContent: "center",
+                    alignItems: "center",
+                    gap: "6px",
                   }}
                 >
-                  {avgRating}
+                  {[1, 2, 3, 4, 5].map(
+                    (star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        disabled={ratingLoading}
+                        onClick={() =>
+                          handleStarClick(star)
+                        }
+                        style={{
+                          background: "none",
+                          border: "none",
+                          padding: "0 3px",
+                          fontSize: "32px",
+                          lineHeight: 1,
+                          cursor: ratingLoading
+                            ? "wait"
+                            : "pointer",
+                          color:
+                            star <=
+                            reviewRating
+                              ? "#fbbf24"
+                              : "#52525b",
+                          transition:
+                            "0.2s ease",
+                        }}
+                      >
+                        ★
+                      </button>
+                    )
+                  )}
+                </div>
+
+                {ratingMessage && (
+                  <div
+                    style={{
+                      marginTop: "10px",
+                      fontSize: "12px",
+                      color:
+                        ratingMessage.includes(
+                          "berhasil"
+                        )
+                          ? "#22c55e"
+                          : "#ef4444",
+                    }}
+                  >
+                    {ratingMessage}
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    marginTop: "8px",
+                    fontSize: "12px",
+                    color: "#71717a",
+                  }}
+                >
+                  {avgRating} / 5 ⭐
                 </div>
               </div>
             </div>
@@ -752,32 +827,34 @@ function MainApp() {
             </div>
 
             <div className="history-list">
-              {history.map((item, i) => (
-                <div
-                  key={i}
-                  className="history-item"
-                >
-                  <div className="history-meta">
-                    <span className="history-title">
-                      {item.title}
-                    </span>
-
-                    <span className="history-date">
-                      {item.platform?.toUpperCase()} •{" "}
-                      {item.date}
-                    </span>
-                  </div>
-
-                  <a
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="history-dl-btn"
+              {history.map(
+                (item, i) => (
+                  <div
+                    key={i}
+                    className="history-item"
                   >
-                    ↓
-                  </a>
-                </div>
-              ))}
+                    <div className="history-meta">
+                      <span className="history-title">
+                        {item.title}
+                      </span>
+
+                      <span className="history-date">
+                        {item.platform?.toUpperCase()} •{" "}
+                        {item.date}
+                      </span>
+                    </div>
+
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="history-dl-btn"
+                    >
+                      ↓
+                    </a>
+                  </div>
+                )
+              )}
             </div>
           </div>
         )}
@@ -796,35 +873,48 @@ function MainApp() {
 
           <div className="steps-container">
             <div className="step-card">
-              <div className="step-number">1</div>
+              <div className="step-number">
+                1
+              </div>
 
               <div className="step-content">
-                <h4>Salin Link Media</h4>
+                <h4>
+                  Salin Link Media
+                </h4>
 
                 <p>
-                  Buka aplikasi TikTok, IG, YT,
-                  Spotify, dll., lalu klik tombol
-                  bagikan dan salin tautannya.
+                  Buka aplikasi TikTok,
+                  IG, YT, Spotify, dll.,
+                  lalu klik tombol
+                  bagikan dan salin
+                  tautannya.
                 </p>
               </div>
             </div>
 
             <div className="step-card">
-              <div className="step-number">2</div>
+              <div className="step-number">
+                2
+              </div>
 
               <div className="step-content">
-                <h4>Tekan Tombol Paste</h4>
+                <h4>
+                  Tekan Tombol Paste
+                </h4>
 
                 <p>
-                  Klik tombol Paste di dalam kotak
-                  input untuk menempel link secara
+                  Klik tombol Paste di
+                  dalam kotak input untuk
+                  menempel link secara
                   cepat.
                 </p>
               </div>
             </div>
 
             <div className="step-card">
-              <div className="step-number">3</div>
+              <div className="step-number">
+                3
+              </div>
 
               <div className="step-content">
                 <h4>
@@ -832,8 +922,9 @@ function MainApp() {
                 </h4>
 
                 <p>
-                  Pilih opsi resolusi video atau
-                  audio MP3 yang muncul untuk mulai
+                  Pilih opsi resolusi
+                  video atau audio MP3
+                  yang muncul untuk mulai
                   mengunduh.
                 </p>
               </div>
@@ -846,17 +937,21 @@ function MainApp() {
       <footer className="app-footer-custom">
         <div className="footer-brand-section">
           <div className="brand-wrapper">
-            <div className="brand-icon">S</div>
+            <div className="brand-icon">
+              S
+            </div>
 
             <div className="brand-text">
               <h2>SIDOWNLOAD</h2>
-              <span>FAST • SIMPLE • FREE</span>
+              <span>
+                FAST • SIMPLE • FREE
+              </span>
             </div>
           </div>
 
           <p className="footer-tagline">
-            Platform download gratis, cepat, mudah
-            dan tanpa ribet.
+            Platform download gratis,
+            cepat, mudah dan tanpa ribet.
           </p>
         </div>
 
@@ -974,7 +1069,11 @@ function MainApp() {
 
           <p className="footer-sub-text">
             Made with{" "}
-            <span style={{ color: "#ef4444" }}>
+            <span
+              style={{
+                color: "#ef4444",
+              }}
+            >
               ❤️
             </span>{" "}
             for everyone
