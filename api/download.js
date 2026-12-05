@@ -137,6 +137,57 @@ const safeFetchJson = async (
 };
 
 // ==========================================
+// RESOLVE TIKTOK URL
+// ==========================================
+
+const resolveTikTokUrl = async (url) => {
+  try {
+    const controller = new AbortController();
+
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, 8000);
+
+    const response = await fetch(url, {
+      method: "GET",
+
+      redirect: "follow",
+
+      signal: controller.signal,
+
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36",
+
+        Accept:
+          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      },
+    });
+
+    clearTimeout(timer);
+
+    const finalUrl =
+      response?.url || "";
+
+    if (
+      finalUrl &&
+      finalUrl.includes("tiktok.com")
+    ) {
+      return finalUrl;
+    }
+
+    return url;
+  } catch (error) {
+    console.error(
+      "TIKTOK RESOLVE ERROR:",
+      error
+    );
+
+    return url;
+  }
+};
+
+// ==========================================
 // HANDLER
 // ==========================================
 
@@ -392,9 +443,34 @@ export default async function handler(
     else if (
       platform === "tiktok"
     ) {
+      // ======================================
+      // RESOLVE SHORT URL
+      // ======================================
+
+      const tiktokUrl =
+        await resolveTikTokUrl(
+          cleanUrl
+        );
+
+      console.log(
+        "TIKTOK ORIGINAL URL:",
+        cleanUrl
+      );
+
+      console.log(
+        "TIKTOK RESOLVED URL:",
+        tiktokUrl
+      );
+
+      // ======================================
+      // REQUEST API TIKTOK
+      // ======================================
+
       const ttData =
         await safeFetchJson(
-          `https://api.siputzx.my.id/api/d/tiktok/v2?url=${encodedUrl}`
+          `https://api.siputzx.my.id/api/d/tiktok/v2?url=${encodeURIComponent(
+            tiktokUrl
+          )}`
         );
 
       const root =
@@ -402,26 +478,71 @@ export default async function handler(
         ttData ||
         {};
 
+      // ======================================
+      // VIDEO LINK
+      // ======================================
+
+      const videoLink =
+        root?.no_watermark_link_hd ||
+        root?.no_watermark_link ||
+        root?.play ||
+        root?.video ||
+        root?.download ||
+        root?.download_url;
+
+      // ======================================
+      // VALIDASI VIDEO
+      // ======================================
+
+      if (!videoLink) {
+        return res.status(404).json({
+          success: false,
+          creator: CREATOR,
+          platform: "tiktok",
+          message:
+            "Video TikTok tidak ditemukan. Pastikan link TikTok masih valid.",
+        });
+      }
+
+      // ======================================
+      // THUMBNAIL
+      // ======================================
+
       thumbnail =
         root?.cover_link ||
         root?.origin_cover ||
         root?.cover ||
+        root?.thumbnail ||
         "";
+
+      // ======================================
+      // TITLE
+      // ======================================
 
       title =
         root?.text ||
         root?.title ||
         "TikTok Video";
 
+      // ======================================
+      // AUTHOR
+      // ======================================
+
       author =
         root?.author_nickname ||
         root?.author?.nickname ||
+        root?.author?.unique_id ||
         "";
+
+      // ======================================
+      // STATISTIK
+      // ======================================
 
       const stat = [];
 
       if (
-        root?.play_count
+        root?.play_count !== undefined &&
+        root?.play_count !== null
       ) {
         stat.push(
           `👁️ ${root.play_count}`
@@ -429,7 +550,8 @@ export default async function handler(
       }
 
       if (
-        root?.like_count
+        root?.like_count !== undefined &&
+        root?.like_count !== null
       ) {
         stat.push(
           `❤️ ${root.like_count}`
@@ -439,24 +561,24 @@ export default async function handler(
       stats =
         stat.join("   ");
 
-      const videoLink =
-        root?.no_watermark_link_hd ||
-        root?.no_watermark_link ||
-        root?.play ||
-        root?.video;
+      // ======================================
+      // DOWNLOAD VIDEO
+      // ======================================
 
-      if (videoLink) {
-        downloads.push({
-          url:
-            videoLink,
+      downloads.push({
+        url:
+          videoLink,
 
-          text:
-            "Download Video (No Watermark)",
+        text:
+          "Download Video (No Watermark)",
 
-          type:
-            "tiktok",
-        });
-      }
+        type:
+          "tiktok",
+      });
+
+      // ======================================
+      // AUDIO
+      // ======================================
 
       const audioLink =
         root?.music_link ||
