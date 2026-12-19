@@ -1,19 +1,940 @@
-import { detectPlatform as detectPlatformByHost } from "../lib/downloader.js";
-import {
-  capcutDownload,
-  instagramDownload,
-  youtubeDownload,
-} from "../lib/media.js";
-
 export const config = {
   maxDuration: 15,
 };
+
+// ==========================================================
+// DETEKSI PLATFORM (berdasarkan hostname, anti-SSRF)
+// ==========================================================
+
+const detectPlatformByHost = (url) => {
+  let hostname = "";
+
+  try {
+    hostname = new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+
+  hostname = hostname.replace(/^www\./, "");
+
+  if (
+    hostname === "tiktok.com" ||
+    hostname.endsWith(".tiktok.com")
+  ) {
+    return "tiktok";
+  }
+
+  if (
+    hostname === "instagram.com" ||
+    hostname.endsWith(".instagram.com") ||
+    hostname === "instagr.am" ||
+    hostname.endsWith(".instagr.am")
+  ) {
+    return "instagram";
+  }
+
+  if (
+    hostname === "facebook.com" ||
+    hostname.endsWith(".facebook.com") ||
+    hostname === "fb.watch"
+  ) {
+    return "facebook";
+  }
+
+  if (
+    hostname === "capcut.com" ||
+    hostname.endsWith(".capcut.com") ||
+    hostname === "capcut.net" ||
+    hostname.endsWith(".capcut.net") ||
+    hostname === "capcut.cn" ||
+    hostname.endsWith(".capcut.cn")
+  ) {
+    return "capcut";
+  }
+
+  if (
+    hostname === "spotify.com" ||
+    hostname.endsWith(".spotify.com") ||
+    hostname === "open.spotify.com"
+  ) {
+    return "spotify";
+  }
+
+  if (
+    hostname === "youtube.com" ||
+    hostname.endsWith(".youtube.com") ||
+    hostname === "youtu.be"
+  ) {
+    return "youtube";
+  }
+
+  return null;
+};
+
+// ==========================================================
+// HELPER CapCut, Instagram & YouTube
+// Parser toleran, banyak sumber paralel, hanya fetch host resmi.
+// ==========================================================
+
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+const SIPUTZX = "https://api.siputzx.my.id/api/d";
+
+// ----------------------------------------------------------
+// Low level
+// ----------------------------------------------------------
+
+const timeoutFetch = async (
+  url,
+  { timeoutMs = 6000, headers = {}, redirect = "follow" } = {}
+) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    return await fetch(url, {
+      method: "GET",
+      redirect,
+      signal: controller.signal,
+      headers: { "User-Agent": UA, ...headers },
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const shortLog = (url) => String(url).split("?")[0];
+
+const fetchJson = async (url, options = {}) => {
+  try {
+    const response = await timeoutFetch(url, {
+      ...options,
+      headers: {
+        Accept: "application/json, text/plain, */*",
+        ...(options.headers || {}),
+      },
+    });
+
+    const text = await response.text();
+
+    try {
+      return JSON.parse(text);
+    } catch {
+      console.error(
+        `NOT JSON [${response.status}] ${shortLog(url)}:`,
+        text.slice(0, 150)
+      );
+      return null;
+    }
+  } catch (error) {
+    console.error(`FETCH ERROR ${shortLog(url)}:`, error?.message || error);
+    return null;
+  }
+};
+
+const hostMatches = (value, domains) => {
+  try {
+    const host = new URL(value).hostname.toLowerCase().replace(/^www\./, "");
+    return domains.some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+};
+
+// Ikuti redirect (link pendek / link "share"), tetapi HANYA untuk host
+// yang diizinkan, dan hasil akhirnya juga harus host yang diizinkan.
+const resolveRedirect = async (url, domains, timeoutMs = 3500) => {
+  if (!hostMatches(url, domains)) return url;
+
+  try {
+    const response = await timeoutFetch(url, {
+      timeoutMs,
+      headers: { Accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+    });
+
+    try {
+      await response.body?.cancel?.();
+    } catch {}
+
+    const finalUrl = response.url || "";
+
+    if (finalUrl && hostMatches(finalUrl, domains)) {
+      // Instagram kadang melempar ke halaman login: ?next=/reel/XXXX/
+      try {
+        const parsed = new URL(finalUrl);
+
+        if (parsed.pathname.startsWith("/accounts/login")) {
+          const next = parsed.searchParams.get("next");
+
+          if (next) {
+            const nextUrl = new URL(next, parsed.origin).href;
+
+            if (hostMatches(nextUrl, domains)) return nextUrl;
+          }
+
+          return url;
+        }
+      } catch {}
+
+      return finalUrl;
+    }
+  } catch (error) {
+    console.error(`RESOLVE ERROR ${shortLog(url)}:`, error?.message || error);
+  }
+
+  return url;
+};
+
+// ----------------------------------------------------------
+// Pencari field generik
+// ----------------------------------------------------------
+
+// Cari string pertama untuk salah satu nama field (BFS, urut prioritas)
+const findByKeys = (root, keys) => {
+  const wanted = keys.map((k) => k.toLowerCase());
+  const queue = [root];
+  let visited = 0;
+
+  while (queue.length && visited++ < 500) {
+    const node = queue.shift();
+
+    if (!node || typeof node !== "object") continue;
+
+    const entries = Object.entries(node);
+
+    for (const key of wanted) {
+      for (const [k, v] of entries) {
+        if (
+          k.toLowerCase() === key &&
+          typeof v === "string" &&
+          v.trim()
+        ) {
+          return v.trim();
+        }
+      }
+    }
+
+    for (const [, v] of entries) {
+      if (v && typeof v === "object") queue.push(v);
+    }
+  }
+
+  return "";
+};
+
+const absUrl = (value, base) => {
+  if (!value || typeof value !== "string") return "";
+
+  try {
+    return new URL(value, base).href;
+  } catch {
+    return value;
+  }
+};
+
+const formatDuration = (value) => {
+  if (value === undefined || value === null || value === "") return "";
+
+  const n = Number(value);
+
+  if (Number.isNaN(n) || n <= 0) return String(value);
+
+  // beberapa API mengirim milidetik
+  const seconds = Math.round(n > 100000 ? n / 1000 : n);
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+
+  return `${m}:${s < 10 ? "0" : ""}${s}`;
+};
+
+// ==========================================================
+// CAPCUT
+// ==========================================================
+
+const CAPCUT_HOSTS = ["capcut.com", "capcut.net", "capcut.cn"];
+
+const CAPCUT_VIDEO_KEYS = [
+  "originalVideoUrl",
+  "original_video_url",
+  "videoUrl",
+  "video_url",
+  "downloadUrl",
+  "download_url",
+  "download",
+  "playUrl",
+  "play_url",
+  "video",
+  "url",
+];
+
+const normalizeCapcut = (data, base) => {
+  if (!data || typeof data !== "object") return null;
+
+  const video = absUrl(findByKeys(data, CAPCUT_VIDEO_KEYS), base);
+
+  if (!/^https?:\/\//i.test(video)) return null;
+
+  return {
+    title:
+      findByKeys(data, ["title", "name", "templateName"]) || "CapCut Video",
+    author:
+      findByKeys(data, [
+        "authorName",
+        "author_name",
+        "nickname",
+        "username",
+        "author",
+      ]) || "CapCut",
+    thumbnail: absUrl(
+      findByKeys(data, ["coverUrl", "cover_url", "cover", "thumbnail"]),
+      base
+    ),
+    duration: formatDuration(
+      findByKeys(data, ["duration", "durationMs"]) ||
+        (typeof data?.duration === "number" ? data.duration : "") ||
+        (typeof data?.data?.duration === "number" ? data.data.duration : "")
+    ),
+    downloads: [
+      {
+        url: video,
+        text: "Download Video (MP4)",
+        type: "capcut",
+      },
+    ],
+  };
+};
+
+const capcutViaSiputzx = async (url) => {
+  const data = await fetchJson(
+    `${SIPUTZX}/capcut?url=${encodeURIComponent(url)}`,
+    { timeoutMs: 6000 }
+  );
+
+  const result = data?.status === false ? null : normalizeCapcut(data, url);
+
+  if (!result) {
+    console.error(
+      "CAPCUT [siputzx] rejected:",
+      JSON.stringify(data)?.slice(0, 300)
+    );
+    throw new Error("siputzx capcut: invalid result");
+  }
+
+  console.log("CAPCUT [siputzx] SUCCESS");
+  return result;
+};
+
+// ID template CapCut: ?template_id=..., /template-detail/<id>, atau angka panjang
+const extractCapcutId = (value) => {
+  const text = String(value || "");
+
+  try {
+    const fromQuery = new URL(text).searchParams.get("template_id");
+
+    if (fromQuery && /^\d{8,}$/.test(fromQuery)) return fromQuery;
+  } catch {}
+
+  const patterns = [
+    /template[_-]?id["'=:\s]+["']?(\d{8,})/i,
+    /template-detail\/(?:[^/?"'\s]+\/)?(\d{8,})/i,
+  ];
+
+  for (const re of patterns) {
+    const m = text.match(re);
+
+    if (m) return m[1];
+  }
+
+  return "";
+};
+
+const MOBILE_UA =
+  "Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+
+// Link bagikan dari aplikasi (capcut.com/tv2/XXXX, /t/XXXX) tidak memuat
+// ID template. Ikuti redirect-nya; kalau ID masih belum ada di URL akhir,
+// cari di isi halaman. Hanya untuk host capcut (anti-SSRF).
+const resolveCapcut = async (url) => {
+  const result = { url, id: extractCapcutId(url) };
+
+  if (result.id || !hostMatches(url, CAPCUT_HOSTS)) return result;
+
+  try {
+    const response = await timeoutFetch(url, {
+      timeoutMs: 3500,
+      headers: {
+        "User-Agent": MOBILE_UA,
+        Accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+      },
+    });
+
+    const finalUrl = response.url || "";
+
+    if (finalUrl && hostMatches(finalUrl, CAPCUT_HOSTS)) {
+      result.url = finalUrl;
+      result.id = extractCapcutId(finalUrl);
+    }
+
+    if (!result.id) {
+      // baca maksimal ~300KB awal halaman
+      const html = (await response.text()).slice(0, 300000);
+
+      result.id = extractCapcutId(html);
+    } else {
+      try {
+        await response.body?.cancel?.();
+      } catch {}
+    }
+  } catch (error) {
+    console.error(
+      `CAPCUT RESOLVE ERROR ${shortLog(url)}:`,
+      error?.message || error
+    );
+  }
+
+  return result;
+};
+
+// Cadangan: langsung ke ssscap.net (sumber yang sama dengan banyak bot)
+const capcutViaSssCap = async (templateId) => {
+  if (!templateId) throw new Error("ssscap: template id not found");
+
+  const home = await timeoutFetch("https://ssscapcut.com/", {
+    timeoutMs: 3000,
+  });
+
+  let cookies = [];
+
+  try {
+    const raw =
+      typeof home.headers.getSetCookie === "function"
+        ? home.headers.getSetCookie()
+        : [home.headers.get("set-cookie") || ""];
+
+    cookies = raw
+      .filter(Boolean)
+      .map((c) => c.split(";")[0])
+      .filter(Boolean);
+  } catch {}
+
+  try {
+    await home.body?.cancel?.();
+  } catch {}
+
+  const data = await fetchJson(
+    `https://ssscap.net/api/download/${templateId}`,
+    {
+      timeoutMs: 4000,
+      headers: {
+        Referer: "https://ssscap.net/",
+        Cookie: cookies.join("; "),
+      },
+    }
+  );
+
+  const result = normalizeCapcut(data, "https://ssscapcut.com/");
+
+  if (!result) {
+    console.error(
+      "CAPCUT [ssscap] rejected:",
+      JSON.stringify(data)?.slice(0, 300)
+    );
+    throw new Error("ssscap: invalid result");
+  }
+
+  console.log("CAPCUT [ssscap] SUCCESS");
+  return result;
+};
+
+const capcutDownload = async (rawUrl) => {
+  const resolved = await resolveCapcut(rawUrl);
+
+  console.log("CAPCUT INPUT:", rawUrl);
+  console.log("CAPCUT RESOLVED:", resolved.url, "ID:", resolved.id || "-");
+
+  // beberapa bentuk URL untuk siputzx, tanpa duplikat
+  const candidates = [
+    resolved.url,
+    resolved.id
+      ? `https://www.capcut.com/template-detail/${resolved.id}`
+      : "",
+    rawUrl,
+  ].filter((v, i, arr) => v && arr.indexOf(v) === i);
+
+  const attempts = candidates.map((candidate) =>
+    capcutViaSiputzx(candidate)
+  );
+
+  if (resolved.id) attempts.push(capcutViaSssCap(resolved.id));
+
+  try {
+    return await Promise.any(attempts);
+  } catch {
+    return null;
+  }
+};
+
+// ==========================================================
+// INSTAGRAM
+// ==========================================================
+
+const INSTAGRAM_HOSTS = ["instagram.com", "instagr.am"];
+
+// Buang parameter tracking (?igsh=...) dan pastikan format /p/CODE/
+const cleanInstagramUrl = (url) => {
+  try {
+    const parsed = new URL(url);
+    let path = parsed.pathname;
+
+    if (!path.endsWith("/")) path += "/";
+
+    return `${parsed.origin}${path}`;
+  } catch {
+    return url;
+  }
+};
+
+const SKIP_KEY = /thumb|avatar|profile|preview|poster|icon|logo|cover/i;
+
+const kindOf = (url, hint = "") => {
+  const clean = String(url).toLowerCase().split("?")[0];
+  const h = String(hint).toLowerCase();
+
+  if (/\.(mp3|m4a|aac|wav|ogg)$/.test(clean)) return "audio";
+  if (/\.(mp4|m4v|webm|mov)$/.test(clean)) return "video";
+  if (/\.(jpe?g|png|webp|heic)$/.test(clean)) return "image";
+
+  if (/mp3|m4a|aac|audio/.test(h)) return "audio";
+  if (/mp4|webm|mov|video/.test(h)) return "video";
+  if (/jpe?g|png|webp|image|photo|picture/.test(h)) return "image";
+
+  return "media";
+};
+
+const collectInstagramMedia = (data) => {
+  const found = [];
+
+  const walk = (node, key = "", hint = "", depth = 0) => {
+    if (node === null || node === undefined || depth > 8) return;
+
+    if (typeof node === "string") {
+      if (/^https?:\/\//i.test(node) && !SKIP_KEY.test(key)) {
+        found.push({ url: node.trim(), hint: `${hint} ${key}` });
+      }
+
+      return;
+    }
+
+    if (Array.isArray(node)) {
+      node.forEach((item) => walk(item, key, hint, depth + 1));
+      return;
+    }
+
+    if (typeof node === "object") {
+      const ownHint =
+        [node.type, node.ext, node.format, node.mime, node.mime_type]
+          .filter((v) => typeof v === "string")
+          .join(" ") || hint;
+
+      for (const [k, v] of Object.entries(node)) {
+        walk(v, k, ownHint, depth + 1);
+      }
+    }
+  };
+
+  const root = data?.data ?? data?.result ?? data;
+
+  // Prioritaskan array media bila ada, supaya tidak ikut
+  // mengambil banyak ukuran gambar / link profil.
+  const arrays = Array.isArray(root)
+    ? [root]
+    : ["media", "medias", "urls", "links", "items", "downloads", "result"]
+        .map((k) => root?.[k])
+        .filter(Array.isArray);
+
+  if (arrays.length) {
+    arrays.forEach((arr) => walk(arr, "", "", 0));
+  }
+
+  if (!found.length) walk(root, "", "", 0);
+
+  return found.filter((item) => !hostMatches(item.url, INSTAGRAM_HOSTS));
+};
+
+const normalizeInstagram = (data) => {
+  if (!data || typeof data !== "object") return null;
+  if (data.status === false || data.success === false) return null;
+
+  const items = collectInstagramMedia(data);
+
+  const seen = new Set();
+  const unique = items.filter((item) => {
+    if (seen.has(item.url)) return false;
+    seen.add(item.url);
+    return true;
+  });
+
+  if (!unique.length) return null;
+
+  const typed = unique
+    .map((item) => ({ ...item, kind: kindOf(item.url, item.hint) }))
+    .slice(0, 12);
+
+  const count = (kind) => typed.filter((t) => t.kind === kind).length;
+  const counters = { video: 0, image: 0, audio: 0, media: 0 };
+  const names = {
+    video: "Video",
+    image: "Foto",
+    audio: "Audio",
+    media: "Media",
+  };
+
+  const downloads = typed.map((item) => {
+    counters[item.kind] += 1;
+
+    const suffix =
+      count(item.kind) > 1 ? ` #${counters[item.kind]}` : "";
+
+    return {
+      url: item.url,
+      text: `Download ${names[item.kind]}${suffix}`,
+      type: item.kind === "audio" ? "audio" : "instagram",
+    };
+  });
+
+  const root = data?.data ?? data?.result ?? data;
+
+  return {
+    title:
+      findByKeys(root, ["title", "caption", "description", "text"]) ||
+      "Instagram Media",
+    author: findByKeys(root, [
+      "username",
+      "author_name",
+      "authorName",
+      "owner_username",
+      "nickname",
+      "author",
+    ]),
+    thumbnail: findByKeys(root, [
+      "thumbnail",
+      "thumb",
+      "thumbnail_url",
+      "cover",
+      "image",
+    ]),
+    duration: "",
+    downloads,
+  };
+};
+
+const instagramVia = (name, endpoint) => async (url) => {
+  const data = await fetchJson(`${endpoint}?url=${encodeURIComponent(url)}`, {
+    timeoutMs: 7000,
+  });
+
+  const result = normalizeInstagram(data);
+
+  if (!result) {
+    console.error(
+      `INSTAGRAM [${name}] rejected:`,
+      JSON.stringify(data)?.slice(0, 300)
+    );
+    throw new Error(`${name}: invalid result`);
+  }
+
+  console.log(`INSTAGRAM [${name}] SUCCESS`);
+  return result;
+};
+
+const instagramSources = [
+  instagramVia("siputzx-sss", `${SIPUTZX}/sssinstagram`),
+  instagramVia("siputzx-igdl", `${SIPUTZX}/igdl`),
+];
+
+const instagramDownload = async (rawUrl) => {
+  // link "share" (instagram.com/share/reel/XXXX) harus di-resolve dulu
+  let url = rawUrl;
+
+  try {
+    const parsed = new URL(rawUrl);
+
+    if (
+      hostMatches(rawUrl, INSTAGRAM_HOSTS) &&
+      (parsed.pathname.startsWith("/share/") ||
+        parsed.hostname.endsWith("instagr.am"))
+    ) {
+      url = await resolveRedirect(rawUrl, INSTAGRAM_HOSTS);
+    }
+  } catch {}
+
+  url = cleanInstagramUrl(url);
+
+  console.log("INSTAGRAM INPUT:", rawUrl);
+  console.log("INSTAGRAM CLEANED:", url);
+
+  try {
+    return await Promise.any(instagramSources.map((run) => run(url)));
+  } catch {
+    return null;
+  }
+};
+
+// ==========================================================
+// YOUTUBE
+// ==========================================================
+
+const YOUTUBE_HOSTS = ["youtube.com", "youtu.be", "youtube-nocookie.com"];
+
+const youtubeIdFromUrl = (value) => {
+  try {
+    const parsed = new URL(value);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+
+    let id = "";
+
+    if (host === "youtu.be") {
+      id = parsed.pathname.split("/")[1] || "";
+    } else {
+      id =
+        parsed.searchParams.get("v") ||
+        (parsed.pathname.match(
+          /^\/(?:shorts|embed|live|v)\/([\w-]{11})/
+        )?.[1] ??
+          "");
+    }
+
+    return /^[\w-]{11}$/.test(id) ? id : "";
+  } catch {
+    return "";
+  }
+};
+
+// Cari nilai pertama (BFS) untuk salah satu nama field yang lolos `accept`
+const findValue = (root, keys, accept) => {
+  const wanted = keys.map((k) => k.toLowerCase());
+  const queue = [root];
+  let visited = 0;
+
+  while (queue.length && visited++ < 500) {
+    const node = queue.shift();
+
+    if (!node || typeof node !== "object") continue;
+
+    const entries = Object.entries(node);
+
+    for (const key of wanted) {
+      for (const [k, v] of entries) {
+        if (k.toLowerCase() === key && accept(v)) return v;
+      }
+    }
+
+    for (const [, v] of entries) {
+      if (v && typeof v === "object") queue.push(v);
+    }
+  }
+
+  return "";
+};
+
+// URL file hasil konversi: bukan link YouTube itu sendiri dan bukan gambar
+const isFileUrl = (v) =>
+  typeof v === "string" &&
+  /^https?:\/\//i.test(v.trim()) &&
+  !hostMatches(v.trim(), [...YOUTUBE_HOSTS, "ytimg.com", "ggpht.com"]) &&
+  !/\.(jpe?g|png|webp|gif)(\?|$)/i.test(v.split("?")[0]);
+
+const isText = (v) => typeof v === "string" && v.trim().length > 0;
+const isTextOrNumber = (v) =>
+  (typeof v === "number" && v > 0) || isText(v);
+
+const normalizeYoutube = (data) => {
+  if (!data || typeof data !== "object") return null;
+  if (data.status === false || data.success === false) return null;
+
+  const file = findValue(
+    data,
+    [
+      "download",
+      "download_url",
+      "downloadUrl",
+      "dl",
+      "url",
+      "link",
+      "mp4",
+      "mp3",
+      "audio",
+      "video",
+    ],
+    isFileUrl
+  );
+
+  if (!file) return null;
+
+  let quality = String(
+    findValue(data, ["quality", "resolution", "format"], isTextOrNumber) || ""
+  ).trim();
+
+  if (/^\d{3,4}$/.test(quality)) quality += "p";
+
+  return {
+    url: file.trim(),
+    quality,
+    title: findValue(data, ["title", "name"], isText),
+    author: findValue(
+      data,
+      ["channel", "author", "uploader", "author_name", "channelTitle"],
+      isText
+    ),
+    thumbnail: findValue(
+      data,
+      ["thumbnail", "thumb", "thumbnail_url", "image", "cover"],
+      (v) => isText(v) && /^https?:\/\//i.test(v)
+    ),
+    duration: findValue(
+      data,
+      ["duration", "lengthSeconds", "length_seconds", "timestamp"],
+      isTextOrNumber
+    ),
+  };
+};
+
+const YOUTUBE_SOURCES = {
+  mp4: [
+    ["azbry", "https://api.azbry.com/api/download/ytmp4"],
+    ["siputzx", `${SIPUTZX}/ytmp4`],
+    ["zenkey", "https://api.zenkey.my.id/api/download/ytmp4"],
+  ],
+  mp3: [
+    ["azbry", "https://api.azbry.com/api/download/ytmp3"],
+    ["siputzx", `${SIPUTZX}/ytmp3`],
+    ["zenkey", "https://api.zenkey.my.id/api/download/ytmp3"],
+  ],
+};
+
+const youtubeVia = (kind, name, endpoint) => async (url) => {
+  const data = await fetchJson(`${endpoint}?url=${encodeURIComponent(url)}`, {
+    timeoutMs: 12000,
+  });
+
+  const result = normalizeYoutube(data);
+
+  if (!result) {
+    console.error(
+      `YOUTUBE ${kind} [${name}] rejected:`,
+      JSON.stringify(data)?.slice(0, 300)
+    );
+    throw new Error(`${name} ${kind}: invalid result`);
+  }
+
+  console.log(`YOUTUBE ${kind} [${name}] SUCCESS`);
+  return result;
+};
+
+const raceYoutube = (kind, url) =>
+  Promise.any(
+    YOUTUBE_SOURCES[kind].map(([name, endpoint]) =>
+      youtubeVia(kind, name, endpoint)(url)
+    )
+  );
+
+// Judul / channel / thumbnail resmi (tanpa API key)
+const youtubeOembed = async (url) => {
+  const data = await fetchJson(
+    `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
+    { timeoutMs: 3500 }
+  );
+
+  return data && typeof data === "object" ? data : null;
+};
+
+const youtubeDownload = async (rawUrl) => {
+  const id = youtubeIdFromUrl(rawUrl);
+
+  if (!id) {
+    console.error("YOUTUBE: video id not found in", rawUrl);
+    return null;
+  }
+
+  // https://youtu.be/ID?si=..., /shorts/ID, music.youtube.com -> satu bentuk baku
+  const url = `https://www.youtube.com/watch?v=${id}`;
+
+  console.log("YOUTUBE INPUT:", rawUrl);
+  console.log("YOUTUBE CANONICAL:", url);
+
+  const [mp4, mp3, meta] = await Promise.allSettled([
+    raceYoutube("mp4", url),
+    raceYoutube("mp3", url),
+    youtubeOembed(url),
+  ]);
+
+  const video = mp4.status === "fulfilled" ? mp4.value : null;
+  const audio = mp3.status === "fulfilled" ? mp3.value : null;
+  const oembed = meta.status === "fulfilled" ? meta.value : null;
+
+  if (!video && !audio) return null;
+
+  const info = video || audio;
+
+  const downloads = [];
+
+  if (video) {
+    downloads.push({
+      url: video.url,
+      text: `Download Video (${video.quality || "MP4"})`,
+      type: "youtube",
+    });
+  }
+
+  if (audio) {
+    downloads.push({
+      url: audio.url,
+      text: "Download Audio (MP3)",
+      type: "audio",
+    });
+  }
+
+  return {
+    title:
+      info.title || video?.title || audio?.title ||
+      oembed?.title ||
+      "YouTube Media",
+    author:
+      info.author || audio?.author || video?.author ||
+      oembed?.author_name ||
+      "",
+    thumbnail:
+      info.thumbnail || video?.thumbnail || audio?.thumbnail ||
+      oembed?.thumbnail_url ||
+      `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+    duration: formatDuration(
+      video?.duration || audio?.duration || ""
+    ),
+    downloads,
+  };
+};
+
+// ==========================================================
+// HANDLER UTAMA
+// ==========================================================
+
+
 
 // ==========================================
 // CREATOR
 // ==========================================
 
 const CREATOR = "DINSTORE";
+
+const KNOWN_PLATFORMS = [
+  "tiktok",
+  "instagram",
+  "facebook",
+  "capcut",
+  "spotify",
+  "youtube",
+];
 
 // ==========================================
 // EXTRACT URL
@@ -553,6 +1474,18 @@ export default async function handler(
       creator: CREATOR,
       message:
         "Platform tidak didukung.",
+    });
+  }
+
+  // opsional: ?platform=tiktok memastikan link memang dari platform itu
+  const wanted = String(req.query?.platform || "").toLowerCase();
+
+  if (KNOWN_PLATFORMS.includes(wanted) && wanted !== platform) {
+    return res.status(400).json({
+      success: false,
+      creator: CREATOR,
+      platform: wanted,
+      message: `URL bukan link ${wanted}.`,
     });
   }
 
