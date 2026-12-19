@@ -1,4 +1,9 @@
 import { detectPlatform as detectPlatformByHost } from "../lib/downloader.js";
+import {
+  capcutDownload,
+  instagramDownload,
+  youtubeDownload,
+} from "../lib/media.js";
 
 export const config = {
   maxDuration: 15,
@@ -525,6 +530,7 @@ export default async function handler(
   const cleanUrl =
     extractUrl(rawUrl);
 
+
   if (!cleanUrl) {
     return res.status(400).json({
       success: false,
@@ -550,6 +556,7 @@ export default async function handler(
     });
   }
 
+
   try {
     let title = "";
     let thumbnail = "";
@@ -569,96 +576,25 @@ export default async function handler(
     if (
       platform === "youtube"
     ) {
-      const [
-        mp4Data,
-        mp3Data,
-      ] = await Promise.all([
-        safeFetchJson(
-          `https://api.azbry.com/api/download/ytmp4?url=${encodedUrl}`
-        ),
+      const yt = await youtubeDownload(cleanUrl);
 
-        safeFetchJson(
-          `https://api.azbry.com/api/download/ytmp3?url=${encodedUrl}`
-        ),
-      ]);
-
-      const validResult =
-        mp4Data?.result ||
-        mp3Data?.result;
-
-      if (validResult) {
-        title =
-          validResult.title ||
-          "YouTube Media";
-
-        author =
-          validResult.channel ||
-          validResult.author ||
-          "";
-
-        thumbnail =
-          validResult.thumbnail ||
-          "";
-
-        if (
-          validResult.duration
-        ) {
-          const dur =
-            Number(
-              validResult.duration
-            );
-
-          if (!isNaN(dur)) {
-            const m =
-              Math.floor(
-                dur / 60
-              );
-
-            const s =
-              dur % 60;
-
-            duration =
-              `${m}:${s < 10 ? "0" : ""}${s}`;
-          } else {
-            duration =
-              String(
-                validResult.duration
-              );
-          }
-        }
-
-        if (
-          mp4Data?.result?.download
-        ) {
-          downloads.push({
-            url:
-              mp4Data.result.download,
-
-            text:
-              `Download Video (${mp4Data.result.quality || "MP4"})`,
-
-            type:
-              "youtube",
-          });
-        }
-
-        if (
-          mp3Data?.result?.download
-        ) {
-          downloads.push({
-            url:
-              mp3Data.result.download,
-
-            text:
-              "Download Audio (MP3)",
-
-            type:
-              "audio",
-          });
-        }
+      if (!yt) {
+        return res.status(404).json({
+          success: false,
+          creator: CREATOR,
+          platform: "youtube",
+          message:
+            "Video YouTube tidak ditemukan atau server downloader sedang bermasalah. Pastikan link adalah video (bukan playlist/channel) dan coba lagi.",
+        });
       }
-    }
 
+      title = yt.title;
+      author = yt.author;
+      thumbnail = yt.thumbnail;
+      duration = yt.duration;
+
+      yt.downloads.forEach((item) => downloads.push(item));
+    }
     // ========================================
     // SPOTIFY
     // ========================================
@@ -764,80 +700,24 @@ export default async function handler(
     else if (
       platform === "capcut"
     ) {
-      const ccData =
-        await safeFetchJson(
-          `https://api.siputzx.my.id/api/d/capcut?url=${encodedUrl}`
-        );
+      const cc = await capcutDownload(cleanUrl);
 
-      if (!ccData) {
-        return res.status(502).json({
-          success: false,
-          creator: CREATOR,
-          platform: "capcut",
-          message:
-            "Server CapCut tidak memberikan response.",
-        });
-      }
-
-      if (
-        ccData?.status !== true
-      ) {
+      if (!cc) {
         return res.status(404).json({
           success: false,
           creator: CREATOR,
           platform: "capcut",
           message:
-            "API CapCut gagal memproses link tersebut.",
+            "Video CapCut tidak ditemukan atau server downloader sedang bermasalah. Pastikan link template CapCut valid dan coba lagi.",
         });
       }
 
-      const capcutData =
-        ccData?.data || {};
+      title = cc.title;
+      author = cc.author;
+      thumbnail = cc.thumbnail;
+      duration = cc.duration;
 
-      const capcutLink =
-        capcutData?.originalVideoUrl ||
-        capcutData?.videoUrl ||
-        capcutData?.downloadUrl ||
-        capcutData?.download ||
-        "";
-
-      if (!capcutLink) {
-        return res.status(404).json({
-          success: false,
-          creator: CREATOR,
-          platform: "capcut",
-          message:
-            "Video CapCut tidak ditemukan.",
-        });
-      }
-
-      title =
-        capcutData?.title ||
-        "CapCut Video";
-
-      author =
-        capcutData?.author ||
-        "CapCut";
-
-      thumbnail =
-        capcutData?.thumbnail ||
-        capcutData?.cover ||
-        "";
-
-      duration =
-        capcutData?.duration ||
-        "";
-
-      downloads.push({
-        url:
-          capcutLink,
-
-        text:
-          "Download Video (MP4)",
-
-        type:
-          "capcut",
-      });
+      cc.downloads.forEach((item) => downloads.push(item));
     }
 
     // ========================================
@@ -931,201 +811,24 @@ export default async function handler(
     else if (
       platform === "instagram"
     ) {
-      const igData =
-        await safeFetchJson(
-          `https://api.siputzx.my.id/api/d/sssinstagram?url=${encodedUrl}`
-        );
+      const ig = await instagramDownload(cleanUrl);
 
-      const rawRoot =
-        igData?.data ??
-        igData ??
-        {};
-
-      const root = Array.isArray(rawRoot)
-        ? { media: rawRoot }
-        : rawRoot;
-
-      title =
-        root?.title ||
-        root?.caption ||
-        "Instagram Media";
-
-      author =
-        root?.username ||
-        root?.author ||
-        "";
-
-      thumbnail =
-        root?.thumbnail ||
-        root?.thumb ||
-        root?.cover ||
-        root?.image ||
-        "";
-
-      if (
-        Array.isArray(
-          root?.media
-        )
-      ) {
-        for (
-          const media
-          of root.media
-        ) {
-          if (!media) {
-            continue;
-          }
-
-          const mediaUrl =
-            typeof media ===
-            "string"
-              ? media
-              : media?.url ||
-                media?.download_url ||
-                media?.link;
-
-          if (!mediaUrl) {
-            continue;
-          }
-
-          const mediaType =
-            String(
-              media?.type ||
-              ""
-            ).toLowerCase();
-
-          const label =
-            media?.label ||
-            (
-              media?.quality
-                ? `${media.quality}p`
-                : ""
-            );
-
-          if (
-            mediaType === "mp4" ||
-            mediaType === "video" ||
-            mediaUrl
-              .toLowerCase()
-              .includes(".mp4")
-          ) {
-            downloads.push({
-              url:
-                mediaUrl,
-
-              text:
-                label
-                  ? `Download Video (${label})`
-                  : "Download Video",
-
-              type:
-                "instagram",
-            });
-
-            continue;
-          }
-
-          if (
-            mediaType === "mp3" ||
-            mediaType === "m4a" ||
-            mediaType === "aac" ||
-            mediaType === "audio"
-          ) {
-            downloads.push({
-              url:
-                mediaUrl,
-
-              text:
-                label
-                  ? `Download Audio (${label})`
-                  : "Download Audio",
-
-              type:
-                "audio",
-            });
-
-            continue;
-          }
-
-          downloads.push({
-            url:
-              mediaUrl,
-
-            text:
-              label
-                ? `Download Media (${label})`
-                : "Download Media",
-
-            type:
-              "instagram",
-          });
-        }
+      if (!ig) {
+        return res.status(404).json({
+          success: false,
+          creator: CREATOR,
+          platform: "instagram",
+          message:
+            "Media Instagram tidak ditemukan. Pastikan akun tidak private dan link adalah post/reel/story yang valid.",
+        });
       }
 
-      if (
-        downloads.length === 0
-      ) {
-        const possibleUrls = [
-          root?.download_url,
-          root?.download,
-          root?.video_url,
-          root?.video,
-          root?.url,
-          root?.media_url,
-        ];
+      title = ig.title;
+      author = ig.author;
+      thumbnail = ig.thumbnail;
+      duration = ig.duration;
 
-        for (
-          const mediaUrl
-          of possibleUrls
-        ) {
-          if (!mediaUrl) {
-            continue;
-          }
-
-          downloads.push({
-            url:
-              mediaUrl,
-
-            text:
-              "Download Media",
-
-            type:
-              "instagram",
-          });
-        }
-      }
-
-      if (
-        downloads.length === 0 &&
-        Array.isArray(igData)
-      ) {
-        igData.forEach(
-          (
-            item,
-            index
-          ) => {
-            const mediaUrl =
-              typeof item ===
-              "string"
-                ? item
-                : item?.url;
-
-            if (!mediaUrl) {
-              return;
-            }
-
-            downloads.push({
-              url:
-                mediaUrl,
-
-              text:
-                `Download Media #${index + 1}`,
-
-              type:
-                "instagram",
-            });
-          }
-        );
-      }
+      ig.downloads.forEach((item) => downloads.push(item));
     }
 
     // ========================================
