@@ -232,6 +232,7 @@ const parseTikTokData = (data) => {
   const videoLink =
     root?.no_watermark_link_hd ||
     root?.no_watermark_link ||
+    root?.hdplay ||
     root?.download_url ||
     root?.downloadUrl ||
     root?.play ||
@@ -272,10 +273,15 @@ const parseTikTokData = (data) => {
   // BUAT DOWNLOAD
   // ======================================
 
+  const absUrl = (value) =>
+    typeof value === "string" && value.startsWith("/")
+      ? `https://www.tikwm.com${value}`
+      : value;
+
   const downloads = [];
 
   downloads.push({
-    url: videoLink,
+    url: absUrl(videoLink),
 
     text:
       "Download Video (No Watermark)",
@@ -289,7 +295,7 @@ const parseTikTokData = (data) => {
     !isBadTikTokText(audioLink)
   ) {
     downloads.push({
-      url: audioLink,
+      url: absUrl(audioLink),
 
       text:
         "Download Audio (MP3)",
@@ -315,11 +321,11 @@ const parseTikTokData = (data) => {
   }
 
   if (
-    root?.like_count !== undefined &&
-    root?.like_count !== null
+    (root?.like_count ?? root?.digg_count) !== undefined &&
+    (root?.like_count ?? root?.digg_count) !== null
   ) {
     stat.push(
-      `❤️ ${root.like_count}`
+      `❤️ ${root.like_count ?? root.digg_count}`
     );
   }
 
@@ -360,7 +366,7 @@ const parseTikTokData = (data) => {
         ? ""
         : title,
 
-    thumbnail,
+    thumbnail: absUrl(thumbnail),
 
     author:
       isBadTikTokText(author)
@@ -399,24 +405,47 @@ const getTikTokData = async (
   // Dua API dipanggil paralel, ambil yang valid duluan.
   // Sebelumnya berurutan (7s + 7s + 7s) sehingga melewati
   // maxDuration 15s dan Vercel mengembalikan 504 non-JSON.
+  const encoded = encodeURIComponent(tiktokUrl);
+
   const endpoints = [
-    "https://api.siputzx.my.id/api/d/tiktok",
-    "https://api.siputzx.my.id/api/d/tiktok/v2",
+    {
+      name: "siputzx-v1",
+      url: `https://api.siputzx.my.id/api/d/tiktok?url=${encoded}`,
+      check: (d) => d?.status !== false,
+    },
+    {
+      name: "siputzx-v2",
+      url: `https://api.siputzx.my.id/api/d/tiktok/v2?url=${encoded}`,
+      check: (d) => d?.status !== false,
+    },
+    {
+      name: "tikwm",
+      url: `https://www.tikwm.com/api/?url=${encoded}&hd=1`,
+      check: (d) => d?.code === 0,
+    },
   ];
 
   const attempts = endpoints.map(async (endpoint) => {
-    const data = await safeFetchJson(
-      `${endpoint}?url=${encodeURIComponent(tiktokUrl)}`,
-      6000
-    );
+    const data = await safeFetchJson(endpoint.url, 6000);
 
-    const parsed = parseTikTokData(data);
+    if (!data) {
+      console.error(`TIKTOK [${endpoint.name}] no/invalid JSON response`);
+      throw new Error(`${endpoint.name}: no response`);
+    }
+
+    const parsed = endpoint.check(data) ? parseTikTokData(data) : null;
 
     if (parsed && parsed.downloads?.length) {
+      console.log(`TIKTOK [${endpoint.name}] SUCCESS`);
       return parsed;
     }
 
-    throw new Error(`Invalid result from ${endpoint}`);
+    console.error(
+      `TIKTOK [${endpoint.name}] rejected:`,
+      JSON.stringify(data).slice(0, 300)
+    );
+
+    throw new Error(`${endpoint.name}: invalid result`);
   });
 
   try {
